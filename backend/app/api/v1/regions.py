@@ -11,10 +11,16 @@ from app.services.regions import get_region_manager
 router = APIRouter()
 
 
+def _strip_geometry(region: dict) -> dict:
+    """Remove geometry field from region to reduce response size."""
+    return {k: v for k, v in region.items() if k != "geometry"}
+
+
 @router.get("/")
 async def get_regions(
     region_type: Optional[str] = Query(None, description="Filter by type"),
     country: Optional[str] = Query(None, description="Filter by country code"),
+    include_geometry: bool = Query(default=False, description="Include full polygon geometry"),
 ):
     """Get list of available geographic regions."""
     try:
@@ -29,6 +35,9 @@ async def get_regions(
             regions = manager.get_regions_by_country(country)
         else:
             regions = manager.get_all_regions()
+
+        if not include_geometry:
+            regions = [_strip_geometry(r) for r in regions]
 
         return {
             "regions": regions,
@@ -46,14 +55,36 @@ async def get_region_statistics():
     """Get statistics about available regions."""
     try:
         manager = get_region_manager()
-        return manager.get_region_statistics()
+        regions = manager.get_all_regions()
+
+        # Count by type
+        by_type = {}
+        for r in regions:
+            t = r.get("type", "unknown")
+            by_type[t] = by_type.get(t, 0) + 1
+
+        # Count by country
+        by_country = {}
+        for r in regions:
+            c = r.get("country", "unknown")
+            by_country[c] = by_country.get(c, 0) + 1
+
+        return {
+            "total_regions": len(regions),
+            "by_type": by_type,
+            "by_country": by_country,
+            "types": list(by_type.keys()),
+        }
     except Exception as e:
         logger.error(f"Error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 
 @router.get("/{region_id}")
-async def get_region(region_id: str):
+async def get_region(
+    region_id: str,
+    include_geometry: bool = Query(default=False, description="Include full polygon geometry"),
+):
     """Get specific region by ID."""
     try:
         manager = get_region_manager()
@@ -61,6 +92,9 @@ async def get_region(region_id: str):
 
         if not region:
             raise HTTPException(status_code=404, detail=f"Region {region_id} not found")
+
+        if not include_geometry:
+            region = _strip_geometry(region)
 
         return region
 
