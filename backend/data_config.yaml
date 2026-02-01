@@ -1,0 +1,59 @@
+# this file is used to configure the data sources for the project
+gcs-project: weather-470315
+gcs-buckets: 
+   regions: smx-weather-data
+   weather: smx-weather-data
+   urma: smx-weather-data
+   
+# Base Regions
+## Metropolitan Regions
+metropolitan_regions:
+  names:
+    - New York
+    - Houston
+    - Los Angeles
+    - Chicago
+    - Phoenix
+    - Philadelphia
+    - San Antonio
+    - San Diego
+    - Dallas
+    - San Jose
+  gcs-path: regions/metropolitan_regions/metropolitan_regions.shp
+
+## Power Trading Hubs
+power_trading_hubs:
+  names:
+    - CAISO
+    - ERCOT
+    - PJM
+    - NYISO
+    - ISO New England
+    - MISO
+  gcs-path: regions/RTO_Regions/RTO_Regions.shp
+
+## Ports
+ports:
+  names:
+    - Port of New York and New Jersey
+    - Port of Los Angeles and Long Beach
+    - Port of Savannah
+    - Port of Houston
+    - Port of Oakland
+  gcs-path: regions/ports/ports.shp
+
+
+# Custom Regions
+
+# Weather Data
+## URMA
+urma:
+  gcs-path: weather-data/urma
+
+## MRMS
+mrms:
+  gcs-path: weather-data/mrms
+
+## HRRR
+hrrr:
+  gcs-path: weather-data/hrrr

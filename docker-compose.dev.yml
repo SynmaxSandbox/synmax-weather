@@ -1,0 +1,20 @@
+version: "3.8"
+
+# Development override - run infrastructure only:
+# docker-compose -f docker-compose.yml -f docker-compose.dev.yml up -d postgres redis
+
+services:
+  postgres:
+    ports:
+      - "5432:5432"
+
+  redis:
+    ports:
+      - "6379:6379"
+
+  # Disable app services for local development
+  backend:
+    profiles: ["full"]
+
+  dashboard:
+    profiles: ["full"]
