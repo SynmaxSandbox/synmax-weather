@@ -306,10 +306,12 @@ class RegionManager:
         self.metropolitan_gdf = None
         self.rto_gdf = None
         self.ports_gdf = None
+        self.synmax_sub_regions_gdf = None
         self.region_types = {
             'metropolitan': 'Major metropolitan areas',
             'trading_hub': 'Power trading hubs',
             'port': 'Major ports and shipping facilities',
+            'synmax_sub_region': 'SynMax sub-regions',
             'custom': 'User-defined custom regions'
         }
         self._load_regions()
@@ -319,13 +321,16 @@ class RegionManager:
         try:
             # Load metropolitan regions from GCS
             self._load_metropolitan_regions_from_gcs()
-            
+
             # Load other region types
             self._load_trading_hub_regions()
             self._load_port_regions()
-            
+
+            # Load SynMax sub-regions (production basins, state regions)
+            self._load_synmax_sub_regions_from_gcs()
+
             logger.info(f"Loaded {len(self.regions_data)} region definitions")
-            
+
         except Exception as e:
             logger.error(f"Error loading region definitions: {e}")
             self.regions_data = {}
@@ -557,7 +562,7 @@ class RegionManager:
         """Load basic port region definitions from config."""
         ports_config = self.config.get('ports', {})
         ports = ports_config.get('names', [])
-        
+
         for port in ports:
             port_id = f"port_{port.lower().replace(' ', '_').replace('-', '_')}"
             region_data = {
@@ -573,7 +578,100 @@ class RegionManager:
                 }
             }
             self.regions_data[port_id] = region_data
-    
+
+    def _load_synmax_sub_regions_from_gcs(self):
+        """Load SynMax sub-regions (production basins, state regions) from GCS.
+
+        These are stored as individual shapefiles in a GCS folder, one per region.
+        Schema: SUB_REGION (name), STATEFP, STATE_NAME, STATE_AB, geometry
+        """
+        try:
+            if not self.config:
+                logger.warning("No configuration loaded, skipping SynMax sub-regions")
+                return
+
+            # Get GCS configuration
+            regions_bucket = self.config.get('gcs-buckets', {}).get('regions')
+            synmax_config = self.config.get('synmax_sub_regions', {})
+            gcs_folder = synmax_config.get('gcs-folder')
+
+            if not all([regions_bucket, gcs_folder]):
+                logger.warning("Missing GCS configuration for SynMax sub-regions")
+                return
+
+            # List all shapefiles in the folder
+            from google.cloud import storage
+            client = storage.Client()
+            bucket = client.bucket(regions_bucket)
+
+            # Find all .shp files in the folder
+            prefix = f"{gcs_folder}/"
+            blobs = list(bucket.list_blobs(prefix=prefix))
+            shp_files = [b.name for b in blobs if b.name.endswith('.shp')]
+
+            if not shp_files:
+                logger.warning(f"No shapefiles found in gs://{regions_bucket}/{gcs_folder}")
+                return
+
+            logger.info(f"Found {len(shp_files)} SynMax sub-region shapefiles")
+
+            # Load each shapefile and combine
+            all_regions = []
+            for shp_path in shp_files:
+                try:
+                    full_gcs_path = f"gs://{regions_bucket}/{shp_path}"
+                    gdf = self.gcs_utils.read_gcs_file(full_gcs_path, file_type='geopandas')
+
+                    if gdf is not None and not gdf.empty:
+                        all_regions.append(gdf)
+                except Exception as e:
+                    logger.warning(f"Failed to load {shp_path}: {e}")
+                    continue
+
+            if not all_regions:
+                logger.warning("No SynMax sub-regions were successfully loaded")
+                return
+
+            # Combine all regions into a single GeoDataFrame
+            self.synmax_sub_regions_gdf = gpd.GeoDataFrame(
+                pd.concat(all_regions, ignore_index=True)
+            )
+
+            # Ensure consistent CRS
+            if self.synmax_sub_regions_gdf.crs is None:
+                self.synmax_sub_regions_gdf.crs = 'EPSG:4326'
+
+            # Convert to region data format
+            for idx, row in self.synmax_sub_regions_gdf.iterrows():
+                # Get region name from SUB_REGION column
+                sub_region_name = row.get('SUB_REGION', f'SubRegion_{idx}')
+                state_ab = row.get('STATE_AB', '')
+                state_name = row.get('STATE_NAME', '')
+
+                # Create a clean ID from the sub-region name
+                region_id = f"synmax_{sub_region_name.lower().replace(' ', '_').replace('-', '_').replace('(', '').replace(')', '')}"
+
+                region_data = {
+                    'id': region_id,
+                    'name': sub_region_name,
+                    'type': 'synmax_sub_region',
+                    'country': 'US',
+                    'geometry': row.geometry.__geo_interface__ if hasattr(row.geometry, '__geo_interface__') else None,
+                    'metadata': {
+                        'state_abbrev': state_ab,
+                        'state_name': state_name,
+                        'source': 'SynMax via GCS',
+                        'gcs_loaded': True
+                    }
+                }
+                self.regions_data[region_id] = region_data
+
+            logger.info(f"Loaded {len(self.synmax_sub_regions_gdf)} SynMax sub-regions from GCS")
+
+        except Exception as e:
+            logger.error(f"Error loading SynMax sub-regions from GCS: {e}")
+            self.synmax_sub_regions_gdf = None
+
     def get_regions_by_type(self, region_type: str) -> List[Dict[str, Any]]:
         """Get all regions of a specific type."""
         return [region for region in self.regions_data.values() if region['type'] == region_type]
@@ -597,7 +695,11 @@ class RegionManager:
     def get_ports_gdf(self) -> Optional[gpd.GeoDataFrame]:
         """Get the ports regions as a GeoDataFrame."""
         return self.ports_gdf
-    
+
+    def get_synmax_sub_regions_gdf(self) -> Optional[gpd.GeoDataFrame]:
+        """Get the SynMax sub-regions as a GeoDataFrame."""
+        return self.synmax_sub_regions_gdf
+
     def add_custom_region(self, region_id: str, name: str, geometry: Dict[str, Any], 
                          metadata: Dict[str, Any] = None) -> bool:
         """Add a custom region to the manager."""

@@ -42,6 +42,12 @@ ports:
     - Port of Oakland
   gcs-path: regions/ports/ports.shp
 
+## SynMax Sub-Regions (Production Basins & State Regions)
+synmax_sub_regions:
+  gcs-folder: regions/synmax_sub_regions
+  # Each .shp file in the folder is a separate region
+  # Schema: SUB_REGION (name), STATEFP, STATE_NAME, STATE_AB, geometry
+  # Includes: Permian-NM, West-TX, Haynesville-LA, NEPA, SWPA, etc.
 
 # Custom Regions
 
