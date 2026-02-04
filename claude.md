@@ -2,6 +2,12 @@
 
 Weather forecasting benchmark platform - a monolith backend with Next.js dashboard.
 
+For local development, use the synmax-weather environment. If it is not set up, set it up first using the requirements.txt file.
+
+For new features, first checkout a new branch on git and do development there
+
+Be efficient about geospatial data queries, code generation and handling. For example, while querying data for polygons in a raster, use vectorized operations, and don't fetch the entire dataset from remote to local first. Try to minimize large data transfers.
+
 ## Architecture
 
 ```
