@@ -8,7 +8,6 @@ import { Button } from '@/components/ui/Button';
 import { Select } from '@/components/ui/Select';
 import { LoadingSpinner } from '@/components/ui/LoadingSpinner';
 import { formatTemperature, formatWindSpeed, formatPrecipitation, formatHumidity } from '@/lib/utils';
-
 export default function ComparePage() {
   const { data: regions } = useRegions();
   const { selectedRegions, toggleRegion, clearSelection, isSelected } = useSelectedRegions();
@@ -64,11 +63,11 @@ export default function ComparePage() {
           <div className="grid grid-cols-2 gap-4 mb-4">
             <div>
               <p className="text-xs text-gray-500">Area</p>
-              <p className="text-sm font-medium">{region.area.toLocaleString()} km²</p>
+              <p className="text-sm font-medium">{region.area ? `${region.area.toLocaleString()} km²` : 'N/A'}</p>
             </div>
             <div>
-              <p className="text-xs text-gray-500">Population</p>
-              <p className="text-sm font-medium">{region.population?.toLocaleString() || 'N/A'}</p>
+              <p className="text-xs text-gray-500">State</p>
+              <p className="text-sm font-medium">{region.metadata?.state_name || region.metadata?.state_abbrev || 'N/A'}</p>
             </div>
           </div>
           

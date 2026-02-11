@@ -2,15 +2,15 @@
 
 export interface WeatherDataPoint {
   timestamp: string;
-  region_id: string;
-  region_name: string;
+  region_id?: string;
+  region_name?: string;
   variable: string;
   mean: number;
   median: number;
   variance: number;
   units: string;
-  valid_points: number;
-  total_points: number;
+  valid_points?: number;
+  total_points?: number;
   coverage_percentage: number;
 }
 
@@ -20,23 +20,26 @@ export interface WeatherDataResponse {
     end_date: string;
     region_id: string;
     variables: string[];
-    frequency: string;
+    frequency?: string;
   };
   region_info: {
     id: string;
     name: string;
     type: string;
     country: string;
-    area: number;
-    centroid: [number, number]; // [longitude, latitude]
-    bounds: [number, number, number, number]; // [min_lon, min_lat, max_lon, max_lat]
+    area?: number;
+    centroid?: number[];
+    bounds?: number[];
+    geometry?: any;
+    metadata?: Record<string, any>;
   };
   data: WeatherDataPoint[];
   summary: {
     total_timestamps: number;
-    total_data_points: number;
-    variables_processed: string[];
-    data_coverage: number;
+    total_data_points?: number;
+    variables_processed?: string[];
+    variables?: string[];
+    data_coverage?: number;
     date_range?: {
       start: string;
       end: string;
@@ -49,7 +52,7 @@ export interface WeatherDataResponse {
       data_points: number;
     }>;
   };
-  metadata: {
+  metadata?: {
     query_time: string;
     engine_version: string;
     data_source: string;
@@ -60,11 +63,30 @@ export interface WeatherDataResponse {
 export interface RegionInfo {
   id: string;
   name: string;
-  type: 'metropolitan' | 'trading_hub' | 'shipping_lane' | 'insurance_zone' | 'custom';
+  type: 'metropolitan' | 'trading_hub' | 'port' | 'synmax_sub_region' | 'custom' | string;
   country: string;
-  area: number;
-  centroid: [number, number]; // [longitude, latitude]
-  bounds: [number, number, number, number]; // [min_lon, min_lat, max_lon, max_lat]
+  // Geometry (optional - only included when include_geometry=true)
+  geometry?: {
+    type: string;
+    coordinates: any;
+  };
+  // Metadata from backend
+  metadata?: {
+    state_abbrev?: string;
+    state_name?: string;
+    population?: number;
+    area_km2?: number;
+    source?: string;
+    gcs_loaded?: boolean;
+    hub_type?: string;
+    port_type?: string;
+    description?: string;
+    [key: string]: any;
+  };
+  // Legacy fields for backward compatibility with mock data
+  area?: number;
+  centroid?: number[]; // [longitude, latitude]
+  bounds?: number[]; // [min_lon, min_lat, max_lon, max_lat]
   description?: string;
   population?: number;
   timezone?: string;
@@ -82,31 +104,31 @@ export interface CurrentConditions {
   timestamp: string;
   temperature?: {
     value: number;
-    units: 'C' | 'F';
+    units: string;
   };
   wind_speed?: {
     value: number;
-    units: 'm/s' | 'mph' | 'knots';
+    units: string;
   };
   wind_direction?: {
     value: number; // degrees
-    units: 'degrees';
+    units: string;
   };
   precipitation?: {
     value: number;
-    units: 'mm' | 'in';
+    units: string;
   };
   humidity?: {
     value: number;
-    units: 'percent';
+    units: string;
   };
   pressure?: {
     value: number;
-    units: 'hPa' | 'inHg';
+    units: string;
   };
   cloud_cover?: {
     value: number;
-    units: 'percent';
+    units: string;
   };
 }
 

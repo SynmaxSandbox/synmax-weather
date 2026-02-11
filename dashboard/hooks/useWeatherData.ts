@@ -6,23 +6,23 @@ import { weatherApiClient } from '@/lib/api-client';
 import { WeatherDataResponse, CurrentConditions, QueryRequest } from '@/types/weather';
 
 export function useWeatherData(request: QueryRequest) {
-  return useQuery({
+  return useQuery<WeatherDataResponse>({
     queryKey: ['weather-data', request],
     queryFn: () => weatherApiClient.getWeatherData(request),
     enabled: request.region_ids.length > 0 && request.variables.length > 0,
-    staleTime: 2 * 60 * 1000, // 2 minutes
-    cacheTime: 5 * 60 * 1000, // 5 minutes
+    staleTime: 2 * 60 * 1000,
+    gcTime: 5 * 60 * 1000,
   });
 }
 
 export function useCurrentConditions(regionId: string) {
-  return useQuery({
+  return useQuery<CurrentConditions>({
     queryKey: ['current-conditions', regionId],
     queryFn: () => weatherApiClient.getCurrentConditions(regionId),
     enabled: !!regionId,
-    staleTime: 30 * 1000, // 30 seconds
-    cacheTime: 2 * 60 * 1000, // 2 minutes
-    refetchInterval: 60 * 1000, // Refetch every minute
+    staleTime: 30 * 1000,
+    gcTime: 2 * 60 * 1000,
+    refetchInterval: 60 * 1000,
   });
 }
 

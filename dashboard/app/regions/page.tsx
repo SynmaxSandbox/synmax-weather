@@ -17,19 +17,16 @@ export default function RegionsPage() {
 
   const regionTypeOptions = [
     { value: '', label: 'All Types' },
+    { value: 'synmax_sub_region', label: 'SynMax Sub-Region' },
     { value: 'metropolitan', label: 'Metropolitan' },
     { value: 'trading_hub', label: 'Trading Hub' },
-    { value: 'shipping_lane', label: 'Shipping Lane' },
-    { value: 'insurance_zone', label: 'Insurance Zone' },
+    { value: 'port', label: 'Port' },
     { value: 'custom', label: 'Custom' },
   ];
 
   const countryOptions = [
     { value: '', label: 'All Countries' },
-    { value: 'USA', label: 'United States' },
-    { value: 'Canada', label: 'Canada' },
-    { value: 'United Kingdom', label: 'United Kingdom' },
-    { value: 'Singapore', label: 'Singapore' },
+    { value: 'US', label: 'United States' },
   ];
 
   const RegionCard = ({ region }: { region: any }) => {
@@ -68,11 +65,14 @@ export default function RegionsPage() {
           <div className="grid grid-cols-2 gap-4 mb-4">
             <div>
               <p className="text-xs text-gray-500">Area</p>
-              <p className="text-sm font-medium">{region.area.toLocaleString()} km²</p>
+              <p className="text-sm font-medium">
+                {region.area ? `${region.area.toLocaleString()} km²` :
+                 region.metadata?.area_km2 ? `${region.metadata.area_km2.toLocaleString()} km²` : 'N/A'}
+              </p>
             </div>
             <div>
-              <p className="text-xs text-gray-500">Population</p>
-              <p className="text-sm font-medium">{region.population?.toLocaleString() || 'N/A'}</p>
+              <p className="text-xs text-gray-500">State</p>
+              <p className="text-sm font-medium">{region.metadata?.state_name || region.metadata?.state_abbrev || 'N/A'}</p>
             </div>
           </div>
           
@@ -104,8 +104,9 @@ export default function RegionsPage() {
                 <p className="text-sm text-gray-500 capitalize">{region.type.replace('_', ' ')} • {region.country}</p>
               </div>
               <div className="text-sm text-gray-500">
-                <p>{region.area.toLocaleString()} km²</p>
-                <p>{region.population?.toLocaleString() || 'N/A'} people</p>
+                <p>{region.area ? `${region.area.toLocaleString()} km²` :
+                   region.metadata?.area_km2 ? `${Math.round(region.metadata.area_km2).toLocaleString()} km²` : ''}</p>
+                <p>{region.metadata?.state_name || region.metadata?.state_abbrev || ''}</p>
               </div>
             </div>
           </div>

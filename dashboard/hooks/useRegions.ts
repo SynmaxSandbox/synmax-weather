@@ -1,26 +1,26 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useState, useCallback } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { weatherApiClient } from '@/lib/api-client';
 import { RegionListResponse, RegionInfo } from '@/types/weather';
 
 export function useRegions(regionType?: string, country?: string) {
-  return useQuery({
+  return useQuery<RegionListResponse>({
     queryKey: ['regions', regionType, country],
     queryFn: () => weatherApiClient.getRegions(regionType, country),
-    staleTime: 5 * 60 * 1000, // 5 minutes
-    cacheTime: 10 * 60 * 1000, // 10 minutes
+    staleTime: 5 * 60 * 1000,
+    gcTime: 10 * 60 * 1000,
   });
 }
 
 export function useRegion(regionId: string) {
-  return useQuery({
+  return useQuery<RegionInfo>({
     queryKey: ['region', regionId],
     queryFn: () => weatherApiClient.getRegion(regionId),
     enabled: !!regionId,
     staleTime: 5 * 60 * 1000,
-    cacheTime: 10 * 60 * 1000,
+    gcTime: 10 * 60 * 1000,
   });
 }
 
@@ -29,8 +29,8 @@ export function useRegionBounds(regionId: string) {
     queryKey: ['region-bounds', regionId],
     queryFn: () => weatherApiClient.getRegionBounds(regionId),
     enabled: !!regionId,
-    staleTime: 10 * 60 * 1000, // 10 minutes
-    cacheTime: 30 * 60 * 1000, // 30 minutes
+    staleTime: 10 * 60 * 1000,
+    gcTime: 30 * 60 * 1000,
   });
 }
 
@@ -40,7 +40,7 @@ export function useRegionCentroid(regionId: string) {
     queryFn: () => weatherApiClient.getRegionCentroid(regionId),
     enabled: !!regionId,
     staleTime: 10 * 60 * 1000,
-    cacheTime: 30 * 60 * 1000,
+    gcTime: 30 * 60 * 1000,
   });
 }
 
@@ -50,7 +50,7 @@ export function useRegionArea(regionId: string) {
     queryFn: () => weatherApiClient.getRegionArea(regionId),
     enabled: !!regionId,
     staleTime: 10 * 60 * 1000,
-    cacheTime: 30 * 60 * 1000,
+    gcTime: 30 * 60 * 1000,
   });
 }
 
@@ -60,7 +60,7 @@ export function usePointInRegion(longitude: number, latitude: number, regionId?:
     queryFn: () => weatherApiClient.checkPointInRegion(longitude, latitude, regionId),
     enabled: longitude !== undefined && latitude !== undefined,
     staleTime: 5 * 60 * 1000,
-    cacheTime: 10 * 60 * 1000,
+    gcTime: 10 * 60 * 1000,
   });
 }
 
@@ -69,7 +69,7 @@ export function useRegionStatistics() {
     queryKey: ['region-statistics'],
     queryFn: () => weatherApiClient.getRegionStatistics(),
     staleTime: 10 * 60 * 1000,
-    cacheTime: 30 * 60 * 1000,
+    gcTime: 30 * 60 * 1000,
   });
 }
 
@@ -105,15 +105,15 @@ export function useSelectedRegions() {
   const [selectedRegions, setSelectedRegions] = useState<string[]>([]);
 
   const toggleRegion = useCallback((regionId: string) => {
-    setSelectedRegions(prev => 
-      prev.includes(regionId) 
+    setSelectedRegions(prev =>
+      prev.includes(regionId)
         ? prev.filter(id => id !== regionId)
         : [...prev, regionId]
     );
   }, []);
 
   const selectRegion = useCallback((regionId: string) => {
-    setSelectedRegions(prev => 
+    setSelectedRegions(prev =>
       prev.includes(regionId) ? prev : [...prev, regionId]
     );
   }, []);

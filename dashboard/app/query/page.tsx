@@ -2,7 +2,7 @@
 
 import React, { useState } from 'react';
 import { useRegions, useSelectedRegions } from '@/hooks/useRegions';
-import { useWeatherData, useWeatherQuery, useWeatherVariables } from '@/hooks/useWeatherData';
+import { useWeatherData, useWeatherQuery, useWeatherVariables, useQueryHistory } from '@/hooks/useWeatherData';
 import { Button } from '@/components/ui/Button';
 import { Select } from '@/components/ui/Select';
 import { DateRangePicker } from '@/components/ui/DateRangePicker';
@@ -12,7 +12,8 @@ import { formatTemperature, formatWindSpeed, formatPrecipitation, formatDateTime
 export default function QueryBuilderPage() {
   const { data: regions } = useRegions();
   const { selectedRegions, toggleRegion, clearSelection, isSelected } = useSelectedRegions();
-  const { query, setRegions, setVariables, setDateRange, setFrequency, isValid, addToHistory } = useWeatherQuery();
+  const { query, setRegions, setVariables, setDateRange, setFrequency, isValid } = useWeatherQuery();
+  const { addToHistory } = useQueryHistory();
   const { variables, getVariableById } = useWeatherVariables();
   
   const [executedQuery, setExecutedQuery] = useState<any>(null);
@@ -127,7 +128,7 @@ export default function QueryBuilderPage() {
                           <p className="text-xs text-gray-500 capitalize">{region.type.replace('_', ' ')} • {region.country}</p>
                         </div>
                         <div className="text-xs text-gray-500">
-                          {region.area.toLocaleString()} km²
+                          {region.area ? `${region.area.toLocaleString()} km²` : ''}
                         </div>
                       </div>
                     </div>
@@ -268,10 +269,10 @@ export default function QueryBuilderPage() {
                   <div className="bg-gray-50 p-4 rounded-lg">
                     <h3 className="text-sm font-medium text-gray-900 mb-2">Summary</h3>
                     <div className="text-sm text-gray-600 space-y-1">
-                      <p><strong>Data Points:</strong> {weatherData.summary.total_data_points}</p>
+                      <p><strong>Data Points:</strong> {weatherData.summary.total_data_points || weatherData.data.length}</p>
                       <p><strong>Timestamps:</strong> {weatherData.summary.total_timestamps}</p>
-                      <p><strong>Coverage:</strong> {weatherData.summary.data_coverage.toFixed(1)}%</p>
-                      <p><strong>Variables:</strong> {weatherData.summary.variables_processed.join(', ')}</p>
+                      <p><strong>Coverage:</strong> {weatherData.summary.data_coverage?.toFixed(1) || 'N/A'}%</p>
+                      <p><strong>Variables:</strong> {weatherData.summary.variables_processed?.join(', ') || weatherData.summary.variables?.join(', ') || 'N/A'}</p>
                     </div>
                   </div>
                   
