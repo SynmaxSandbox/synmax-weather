@@ -700,6 +700,113 @@ class RegionManager:
         """Get the SynMax sub-regions as a GeoDataFrame."""
         return self.synmax_sub_regions_gdf
 
+    def get_region(self, region_id: str) -> Optional[Dict[str, Any]]:
+        """Get a specific region by ID. Alias for get_region_by_id."""
+        return self.get_region_by_id(region_id)
+
+    def get_regions_by_country(self, country: str) -> List[Dict[str, Any]]:
+        """Get all regions for a specific country."""
+        return [r for r in self.regions_data.values()
+                if r.get('country', '').upper() == country.upper()]
+
+    def get_region_bounds(self, region_id: str) -> Optional[Tuple[float, float, float, float]]:
+        """Get the bounding box of a region as (min_lon, min_lat, max_lon, max_lat)."""
+        region = self.get_region_by_id(region_id)
+        if not region or not region.get('geometry'):
+            return None
+
+        try:
+            from shapely.geometry import shape
+            geom = shape(region['geometry'])
+            bounds = geom.bounds  # (minx, miny, maxx, maxy)
+            return bounds
+        except Exception as e:
+            logger.error(f"Error calculating bounds for {region_id}: {e}")
+            return None
+
+    def get_region_centroid(self, region_id: str) -> Optional[Tuple[float, float]]:
+        """Get the centroid of a region as (longitude, latitude)."""
+        region = self.get_region_by_id(region_id)
+        if not region or not region.get('geometry'):
+            return None
+
+        try:
+            from shapely.geometry import shape
+            geom = shape(region['geometry'])
+            centroid = geom.centroid
+            return (centroid.x, centroid.y)
+        except Exception as e:
+            logger.error(f"Error calculating centroid for {region_id}: {e}")
+            return None
+
+    def calculate_region_area(self, region_id: str) -> Optional[float]:
+        """Calculate the area of a region in square kilometers."""
+        region = self.get_region_by_id(region_id)
+        if not region or not region.get('geometry'):
+            return None
+
+        try:
+            from shapely.geometry import shape
+            import pyproj
+            from shapely.ops import transform
+
+            geom = shape(region['geometry'])
+
+            # Transform to equal-area projection for accurate area calculation
+            # Use Albers Equal Area centered on the geometry
+            centroid = geom.centroid
+            proj_string = f"+proj=aea +lat_1={centroid.y-5} +lat_2={centroid.y+5} +lat_0={centroid.y} +lon_0={centroid.x} +x_0=0 +y_0=0 +datum=WGS84 +units=m +no_defs"
+
+            project = pyproj.Transformer.from_crs(
+                "EPSG:4326", proj_string, always_xy=True
+            ).transform
+
+            geom_projected = transform(project, geom)
+            area_m2 = geom_projected.area
+            area_km2 = area_m2 / 1_000_000
+
+            return area_km2
+        except Exception as e:
+            logger.error(f"Error calculating area for {region_id}: {e}")
+            return None
+
+    def point_in_region(self, longitude: float, latitude: float, region_id: str) -> bool:
+        """Check if a point is within a region."""
+        region = self.get_region_by_id(region_id)
+        if not region or not region.get('geometry'):
+            return False
+
+        try:
+            from shapely.geometry import shape, Point
+            geom = shape(region['geometry'])
+            point = Point(longitude, latitude)
+            return geom.contains(point)
+        except Exception as e:
+            logger.error(f"Error checking point in region {region_id}: {e}")
+            return False
+
+    def get_regions_containing_point(self, longitude: float, latitude: float) -> List[Dict[str, Any]]:
+        """Find all regions that contain a given point."""
+        from shapely.geometry import shape, Point
+        point = Point(longitude, latitude)
+
+        containing = []
+        for region in self.regions_data.values():
+            if not region.get('geometry'):
+                continue
+            try:
+                geom = shape(region['geometry'])
+                if geom.contains(point):
+                    containing.append({
+                        'id': region['id'],
+                        'name': region['name'],
+                        'type': region['type'],
+                    })
+            except Exception:
+                continue
+
+        return containing
+
     def add_custom_region(self, region_id: str, name: str, geometry: Dict[str, Any], 
                          metadata: Dict[str, Any] = None) -> bool:
         """Add a custom region to the manager."""

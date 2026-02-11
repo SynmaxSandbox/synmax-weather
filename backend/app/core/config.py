@@ -20,7 +20,7 @@ class Settings(BaseSettings):
     PORT: int = Field(default=8000)
 
     # CORS
-    ALLOWED_HOSTS: List[str] = Field(default=["*"])
+    ALLOWED_HOSTS: List[str] = Field(default=["http://localhost:3000", "http://127.0.0.1:3000", "http://localhost:8000"])
 
     # Database
     DATABASE_URL: str = Field(

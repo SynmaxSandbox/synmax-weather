@@ -80,6 +80,7 @@ def capture_herbie_messages():
 # Import existing utilities
 from .regions import get_region_manager
 from .urma_spatial_analysis import get_urma_analyzer
+from .kerchunk_store import get_kerchunk_store
 
 
 class URMAQueryEngine:
@@ -110,22 +111,39 @@ class URMAQueryEngine:
         self.product = 'anl'  # analysis data
         self.fxx = 0  # analysis hour
         
-        # Available URMA variables
+        # Available URMA variables (mapped from friendly names to GRIB search strings)
         self.available_variables = {
             'temperature': 'TMP:2 m',
             't2m': 'TMP:2 m',
-            'humidity': 'RH:2 m',
-            'rh': 'RH:2 m',
+            'dewpoint': 'DPT:2 m',
+            'dpt': 'DPT:2 m',
+            'd2m': 'DPT:2 m',
+            'humidity': 'SPFH:2 m',
+            'specific_humidity': 'SPFH:2 m',
+            'spfh': 'SPFH:2 m',
             'u_wind': 'UGRD:10 m',
             'ugrd': 'UGRD:10 m',
             'v_wind': 'VGRD:10 m',
             'vgrd': 'VGRD:10 m',
-            'pressure': 'PRMSL:mean',
-            'prmsl': 'PRMSL:mean',
-            'precipitation': 'APCP:surface',
-            'apcp': 'APCP:surface',
+            'wind_speed': 'WIND:10 m',
+            'wind': 'WIND:10 m',
+            'wind_direction': 'WDIR:10 m',
+            'wdir': 'WDIR:10 m',
+            'wind_gust': 'GUST:10 m',
+            'gust': 'GUST:10 m',
+            'pressure': 'PRES:surface',
+            'surface_pressure': 'PRES:surface',
+            'pres': 'PRES:surface',
+            'visibility': 'VIS:surface',
+            'vis': 'VIS:surface',
+            'cloud_ceiling': 'CEIL:cloud',
+            'ceil': 'CEIL:cloud',
             'cloud_cover': 'TCDC:entire',
-            'tcdc': 'TCDC:entire'
+            'tcdc': 'TCDC:entire',
+            'wave_height': 'HTSGW:surface',
+            'htsgw': 'HTSGW:surface',
+            'geopotential_height': 'HGT:surface',
+            'hgt': 'HGT:surface',
         }
         
         logger.info("URMA Query Engine initialized successfully")
@@ -244,6 +262,7 @@ class URMAQueryEngine:
                     successful_timestamps += 1
                     
                 except Exception as e:
+                    logger.error(f"Error processing timestamp {timestamp} for region {region_id}: {e}")
                     continue
             
             # Create DataFrame
@@ -357,13 +376,22 @@ class URMAQueryEngine:
                                 continue
                         
                         if not datasets:
-                            return None
+                            return None, None, None
                         
+                        # Drop conflicting scalar coordinates (e.g. heightAboveGround)
+                        # before merging, since variables at different levels (2m temp
+                        # vs 10m wind) have different values for these coords.
+                        conflicting_coords = ['heightAboveGround', 'step', 'time', 'valid_time']
+                        cleaned_datasets = []
+                        for d in datasets:
+                            drop_coords = [c for c in conflicting_coords if c in d.coords and d[c].ndim == 0]
+                            cleaned_datasets.append(d.drop_vars(drop_coords) if drop_coords else d)
+
                         # Merge all datasets
-                        if len(datasets) == 1:
-                            ds = datasets[0]
+                        if len(cleaned_datasets) == 1:
+                            ds = cleaned_datasets[0]
                         else:
-                            ds = xr.merge(datasets)
+                            ds = xr.merge(cleaned_datasets)
                     else:
                         # Download all available variables
                         result = H.xarray(verbose=False)
@@ -371,14 +399,14 @@ class URMAQueryEngine:
                         # Handle case where Herbie returns a list of datasets
                         if isinstance(result, list):
                             if len(result) == 0:
-                                return None
+                                return None, None, None
                             ds = result[0]  # Take the first dataset
                         else:
                             ds = result
                 
                 # Ensure we have a valid dataset
                 if not isinstance(ds, xr.Dataset):
-                    return None
+                    return None, None, None
                 
                 # Clean dataset attributes to avoid serialization issues
                 # Convert PosixPath objects to strings and remove problematic attributes
@@ -416,48 +444,106 @@ class URMAQueryEngine:
         except Exception as e:
             return None, None, str(e)
     
-    def _calculate_regional_stats(self, 
-                                 ds: xr.Dataset, 
-                                 region_data: Dict[str, Any], 
+    def fetch_urma_via_kerchunk(
+        self,
+        timestamp: datetime,
+        variables: List[str] = None,
+        bbox: Tuple[float, float, float, float] = None,
+    ) -> Tuple[Optional[xr.Dataset], Optional[str], Optional[str]]:
+        """
+        Fetch URMA data using Kerchunk reference (lazy S3 access).
+
+        This is an alternative to _fetch_urma_data() that uses pre-built
+        Kerchunk references instead of Herbie downloads.
+
+        Args:
+            timestamp: Datetime for which to fetch data.
+            variables: List of variable names to select.
+            bbox: Optional (lon_min, lat_min, lon_max, lat_max) to spatially subset.
+
+        Returns:
+            Tuple of (xarray Dataset or None, info message, error message)
+        """
+        try:
+            timestamp = timestamp.replace(minute=0, second=0, microsecond=0)
+
+            store = get_kerchunk_store()
+
+            if bbox:
+                ds = store.open_dataset_spatial_subset(timestamp, bbox, variables)
+            else:
+                ds = store.open_dataset(timestamp, variables)
+
+            if ds is None:
+                return None, None, f"No Kerchunk reference for {timestamp}"
+
+            return ds, f"Kerchunk: loaded {timestamp}", None
+
+        except Exception as e:
+            return None, None, f"Kerchunk error for {timestamp}: {e}"
+
+    def _calculate_regional_stats(self,
+                                 ds: xr.Dataset,
+                                 region_data: Dict[str, Any],
                                  variables: List[str]) -> Dict[str, Dict[str, Any]]:
         """
         Calculate regional statistics for specified variables.
-        
+
         Args:
             ds: URMA xarray Dataset
             region_data: Region information from RegionManager
             variables: List of variables to process
-            
+
         Returns:
             Dictionary with statistics for each variable
         """
         try:
-            # Get the region name to filter the metropolitan_gdf (following notebook pattern)
-            region_name = region_data.get('name', '')
-            if not region_name:
-                raise ValueError("Region name not found in region data")
-            
-            # Get metropolitan GeoDataFrame and filter for this region (like in notebook)
-            metropolitan_gdf = self.region_manager.get_metropolitan_gdf()
-            region_gdf = metropolitan_gdf[metropolitan_gdf['name'] == region_name]
-            
-            if region_gdf.empty:
-                raise ValueError(f"Region '{region_name}' not found in metropolitan_gdf")
-            
-            # Create spatial mask using the regionmask approach (following notebook pattern)
+            import geopandas as gpd
+            from shapely.geometry import shape
+
             region_id = region_data.get('id', 'unknown')
+            region_name = region_data.get('name', region_id)
+            region_type = region_data.get('type', 'unknown')
+
+            # Create spatial mask using the regionmask approach
             mask_cache_key = f"{region_id}_{ds.dims['y']}_{ds.dims['x']}"
-            
+
             if hasattr(self, '_mask_cache') and mask_cache_key in self._mask_cache:
                 mask = self._mask_cache[mask_cache_key]
             else:
+                # Get geometry from region_data and create a GeoDataFrame
+                geometry = region_data.get('geometry')
+                if geometry is None:
+                    raise ValueError(f"No geometry found for region {region_id}")
+
+                # Convert GeoJSON geometry to Shapely geometry
+                if isinstance(geometry, dict):
+                    shapely_geom = shape(geometry)
+                else:
+                    shapely_geom = geometry
+
+                # Create GeoDataFrame with the geometry
+                region_gdf = gpd.GeoDataFrame(
+                    {'name': [region_name], 'id': [region_id]},
+                    geometry=[shapely_geom],
+                    crs="EPSG:4326"
+                )
+
+                logger.debug(f"Created GeoDataFrame for {region_name} ({region_type}), bounds: {shapely_geom.bounds}")
+
                 mask = self.spatial_analyzer.create_spatial_mask_from_gdf(ds, region_gdf)
-                
+
                 # Cache the mask for future use
                 if not hasattr(self, '_mask_cache'):
                     self._mask_cache = {}
                 self._mask_cache[mask_cache_key] = mask
-            
+
+            # regionmask returns region indices (0, 1, 2...) for points inside, NaN for outside
+            # For a single-region GeoDataFrame, the index is 0
+            # Check for non-NaN values to find all points inside the region
+            inside_mask = ~np.isnan(mask.values)
+            logger.debug(f"Spatial mask for {region_name}: {inside_mask.sum()} grid points inside region")
+
             results = {}
             
             for var_herbie in variables:
@@ -478,12 +564,19 @@ class URMAQueryEngine:
                 if var_name is None:
                     herbie_to_dataset_map = {
                         'TMP:2 m': 't2m',
-                        'RH:2 m': 'r2',
+                        'DPT:2 m': 'd2m',
+                        'SPFH:2 m': 'sh2',
                         'UGRD:10 m': 'u10',
                         'VGRD:10 m': 'v10',
-                        'PRMSL:mean': 'msl',
-                        'APCP:surface': 'tp',
-                        'TCDC:entire': 'tcc'
+                        'WIND:10 m': 'si10',
+                        'WDIR:10 m': 'wdir10',
+                        'GUST:10 m': 'i10fg',
+                        'PRES:surface': 'sp',
+                        'VIS:surface': 'vis',
+                        'CEIL:cloud': 'ceil',
+                        'TCDC:entire': 'tcc',
+                        'HTSGW:surface': 'swh',
+                        'HGT:surface': 'orog',
                     }
                     if var_herbie in herbie_to_dataset_map:
                         mapped_name = herbie_to_dataset_map[var_herbie]
@@ -496,32 +589,38 @@ class URMAQueryEngine:
                 
                 var_data = ds[var_name]
                 
-                # Apply spatial mask and get valid values (following notebook pattern: ds.where(mask == 1))
-                masked_data = var_data.where(mask == 1)
+                # Apply spatial mask and get valid values
+                # regionmask returns region index (0) for points inside, NaN for outside
+                # Use ~isnan to find points inside the region
+                masked_data = var_data.where(~np.isnan(mask))
                 valid_values = masked_data.values[~np.isnan(masked_data.values)]
-                
+
+                total_inside_region = int(inside_mask.sum())
+
                 if len(valid_values) == 0:
-                    logger.warning(f"No valid data points for {var_name}")
+                    logger.warning(f"No valid data points for {var_name} (region has {total_inside_region} grid points)")
                     results[var_name] = {
                         'mean': np.nan,
                         'median': np.nan,
                         'variance': np.nan,
                         'units': var_data.attrs.get('units', ''),
                         'valid_points': 0,
-                        'total_points': int((mask == 1).sum()),
+                        'total_points': total_inside_region,
                         'coverage_percentage': 0.0
                     }
                     continue
-                
+
                 # Calculate statistics using optimized numpy functions
+                coverage_pct = float(len(valid_values) / total_inside_region * 100) if total_inside_region > 0 else 0.0
+                logger.debug(f"Variable {var_name}: {len(valid_values)} valid points, mean={np.mean(valid_values):.2f}")
                 stats = {
                     'mean': float(np.mean(valid_values)),
                     'median': float(np.median(valid_values)),
                     'variance': float(np.var(valid_values, ddof=0)),  # Population variance
                     'units': var_data.attrs.get('units', ''),
                     'valid_points': len(valid_values),
-                    'total_points': int((mask == 1).sum()),
-                    'coverage_percentage': float(len(valid_values) / (mask == 1).sum() * 100)
+                    'total_points': total_inside_region,
+                    'coverage_percentage': coverage_pct
                 }
                 
                 results[var_name] = stats
