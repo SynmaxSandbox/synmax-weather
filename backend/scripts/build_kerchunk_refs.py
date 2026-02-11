@@ -5,27 +5,32 @@ Build Kerchunk Virtual Zarr References for URMA GRIB2 Files
 Scans URMA GRIB2 files on NOAA S3 and generates Kerchunk reference JSONs
 that enable lazy byte-range reads without downloading full files.
 
-Usage:
-    # Scan full history (~131K files)
-    python scripts/build_kerchunk_refs.py --start 2011-01-01 --end 2026-02-10
+Supports writing to local disk or GCS bucket.
 
-    # Scan a specific date range (incremental updates)
-    python scripts/build_kerchunk_refs.py --start 2026-02-01 --end 2026-02-10
+Usage:
+    # Scan full available history to GCS
+    python scripts/build_kerchunk_refs.py --start 2019-01-01 --end 2026-02-10 --gcs
+
+    # Scan to local disk (default)
+    python scripts/build_kerchunk_refs.py --start 2019-01-01 --end 2026-02-10
+
+    # Custom GCS bucket/prefix
+    python scripts/build_kerchunk_refs.py --start 2019-01-01 --end 2026-02-10 \
+        --gcs --gcs-bucket smx-weather-data --gcs-prefix kerchunk_refs/urma
 
     # Custom parallelism
-    python scripts/build_kerchunk_refs.py --start 2011-01-01 --end 2026-02-10 --workers 30
+    python scripts/build_kerchunk_refs.py --start 2019-01-01 --end 2026-02-10 --gcs --workers 30
 
     # Dry run (count files without scanning)
-    python scripts/build_kerchunk_refs.py --start 2026-02-01 --end 2026-02-10 --dry-run
+    python scripts/build_kerchunk_refs.py --start 2019-01-01 --end 2026-02-10 --gcs --dry-run
 """
 
 import argparse
 import json
-import os
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
@@ -35,8 +40,10 @@ from loguru import logger
 URMA_BUCKET = "noaa-urma-pds"
 URMA_FILE_PATTERN = "urma2p5.{date}/urma2p5.t{hour}z.2dvaranl_ndfd.grb2_wexp"
 
-# Default output directory
+# Default output locations
 DEFAULT_REFS_DIR = Path(__file__).parent.parent / "data" / "kerchunk_refs" / "urma"
+DEFAULT_GCS_BUCKET = "smx-weather-data"
+DEFAULT_GCS_PREFIX = "kerchunk_refs/urma"
 
 
 def build_s3_url(timestamp: datetime) -> str:
@@ -47,15 +54,20 @@ def build_s3_url(timestamp: datetime) -> str:
     return f"s3://{URMA_BUCKET}/{key}"
 
 
+def gcs_ref_path(timestamp: datetime) -> str:
+    """Get the GCS object suffix for a reference JSON (no bucket/prefix)."""
+    return f"{timestamp.strftime('%Y%m%d')}/{timestamp.strftime('%H')}.json"
+
+
 def ref_output_path(refs_dir: Path, timestamp: datetime) -> Path:
     """Get the local output path for a reference JSON."""
     date_dir = refs_dir / timestamp.strftime("%Y%m%d")
     return date_dir / f"{timestamp.strftime('%H')}.json"
 
 
-def scan_single_file(s3_url: str, output_path: Path) -> dict:
+def scan_single_file_gcs(s3_url: str, gcs_path: str, gcs_fs) -> dict:
     """
-    Scan a single GRIB2 file on S3 and write the Kerchunk reference JSON.
+    Scan a single GRIB2 file on S3 and write the Kerchunk reference JSON to GCS.
 
     Returns a dict with status info.
     """
@@ -64,13 +76,13 @@ def scan_single_file(s3_url: str, output_path: Path) -> dict:
 
     result = {
         "url": s3_url,
-        "output": str(output_path),
+        "output": gcs_path,
         "status": "skipped",
         "error": None,
     }
 
-    # Skip if reference already exists (idempotent)
-    if output_path.exists():
+    # Skip if reference already exists on GCS (idempotent)
+    if gcs_fs.exists(gcs_path):
         result["status"] = "exists"
         return result
 
@@ -93,10 +105,6 @@ def scan_single_file(s3_url: str, output_path: Path) -> dict:
             result["status"] = "empty"
             return result
 
-        # scan_grib returns a list of reference dicts (one per GRIB message).
-        # Combine them into a single reference dict for the whole file.
-        # Each element is a valid Kerchunk reference for one message/variable.
-        # We store all of them so the consumer can pick the variables it needs.
         combined_refs = {
             "version": 1,
             "refs": {},
@@ -104,20 +112,78 @@ def scan_single_file(s3_url: str, output_path: Path) -> dict:
             "messages": len(refs_list),
         }
 
-        # Merge all message references
         for i, msg_ref in enumerate(refs_list):
-            # Each msg_ref has a 'refs' dict and metadata
             if "refs" in msg_ref:
-                # Prefix keys with message index to avoid collisions
                 for key, value in msg_ref["refs"].items():
                     combined_refs["refs"][f"msg{i}/{key}"] = value
-            # Also store the individual message references for direct use
             combined_refs[f"message_{i}"] = msg_ref
 
-        # Ensure output directory exists
+        # Write to GCS
+        with gcs_fs.open(gcs_path, "w") as f:
+            json.dump(combined_refs, f)
+
+        result["status"] = "created"
+        result["messages"] = len(refs_list)
+        return result
+
+    except Exception as e:
+        result["status"] = "error"
+        result["error"] = str(e)
+        return result
+
+
+def scan_single_file_local(s3_url: str, output_path: Path) -> dict:
+    """
+    Scan a single GRIB2 file on S3 and write the Kerchunk reference JSON locally.
+
+    Returns a dict with status info.
+    """
+    import s3fs
+    from kerchunk.grib2 import scan_grib
+
+    result = {
+        "url": s3_url,
+        "output": str(output_path),
+        "status": "skipped",
+        "error": None,
+    }
+
+    # Skip if reference already exists (idempotent)
+    if output_path.exists():
+        result["status"] = "exists"
+        return result
+
+    try:
+        s3 = s3fs.S3FileSystem(anon=True)
+
+        if not s3.exists(s3_url):
+            result["status"] = "not_found"
+            return result
+
+        refs_list = scan_grib(
+            s3_url,
+            storage_options={"anon": True},
+        )
+
+        if not refs_list:
+            result["status"] = "empty"
+            return result
+
+        combined_refs = {
+            "version": 1,
+            "refs": {},
+            "source": s3_url,
+            "messages": len(refs_list),
+        }
+
+        for i, msg_ref in enumerate(refs_list):
+            if "refs" in msg_ref:
+                for key, value in msg_ref["refs"].items():
+                    combined_refs["refs"][f"msg{i}/{key}"] = value
+            combined_refs[f"message_{i}"] = msg_ref
+
         output_path.parent.mkdir(parents=True, exist_ok=True)
 
-        # Write reference JSON
         with open(output_path, "w") as f:
             json.dump(combined_refs, f)
 
@@ -160,10 +226,27 @@ def main():
         help="Number of parallel workers (default: 20)",
     )
     parser.add_argument(
+        "--gcs",
+        action="store_true",
+        help="Write references to GCS instead of local disk",
+    )
+    parser.add_argument(
+        "--gcs-bucket",
+        type=str,
+        default=DEFAULT_GCS_BUCKET,
+        help=f"GCS bucket name (default: {DEFAULT_GCS_BUCKET})",
+    )
+    parser.add_argument(
+        "--gcs-prefix",
+        type=str,
+        default=DEFAULT_GCS_PREFIX,
+        help=f"GCS prefix within bucket (default: {DEFAULT_GCS_PREFIX})",
+    )
+    parser.add_argument(
         "--refs-dir",
         type=str,
         default=str(DEFAULT_REFS_DIR),
-        help=f"Output directory for reference JSONs (default: {DEFAULT_REFS_DIR})",
+        help=f"Local output directory for reference JSONs (default: {DEFAULT_REFS_DIR})",
     )
     parser.add_argument(
         "--dry-run",
@@ -179,39 +262,73 @@ def main():
 
     start_date = datetime.strptime(args.start, "%Y-%m-%d")
     end_date = datetime.strptime(args.end, "%Y-%m-%d")
-    refs_dir = Path(args.refs_dir)
+    use_gcs = args.gcs
 
     # Generate all timestamps
     timestamps = generate_timestamps(start_date, end_date)
     logger.info(f"Date range: {args.start} to {args.end}")
     logger.info(f"Total timestamps to scan: {len(timestamps)}")
-    logger.info(f"Output directory: {refs_dir}")
 
-    if args.dry_run:
-        # Count how many already have references
-        existing = sum(1 for ts in timestamps if ref_output_path(refs_dir, ts).exists())
-        logger.info(f"Existing references: {existing}")
-        logger.info(f"Remaining to scan: {len(timestamps) - existing}")
-        return
+    if use_gcs:
+        import gcsfs
+        gcs = gcsfs.GCSFileSystem()
+        gcs_base = f"{args.gcs_bucket}/{args.gcs_prefix}"
+        logger.info(f"Output: gs://{gcs_base}/")
 
-    # Ensure output directory exists
-    refs_dir.mkdir(parents=True, exist_ok=True)
+        if args.dry_run:
+            existing = 0
+            for ts in timestamps:
+                gcs_path = f"{gcs_base}/{gcs_ref_path(ts)}"
+                if gcs.exists(gcs_path):
+                    existing += 1
+            logger.info(f"Existing references: {existing}")
+            logger.info(f"Remaining to scan: {len(timestamps) - existing}")
+            return
 
-    # Build list of (s3_url, output_path) pairs
-    tasks = []
-    for ts in timestamps:
-        s3_url = build_s3_url(ts)
-        output = ref_output_path(refs_dir, ts)
-        tasks.append((s3_url, output, ts))
+        # Build task list
+        tasks = []
+        for ts in timestamps:
+            s3_url = build_s3_url(ts)
+            gcs_path = f"{gcs_base}/{gcs_ref_path(ts)}"
+            tasks.append((s3_url, gcs_path, ts))
 
-    # Count existing
-    existing_count = sum(1 for _, output, _ in tasks if output.exists())
-    remaining = len(tasks) - existing_count
-    logger.info(f"Existing references: {existing_count}, remaining: {remaining}")
+        # Count existing (sample-based for speed on large ranges)
+        if len(timestamps) > 1000:
+            import random
+            sample = random.sample(tasks, min(200, len(tasks)))
+            sample_exists = sum(1 for _, gcs_path, _ in sample if gcs.exists(gcs_path))
+            estimated_existing = int(sample_exists / len(sample) * len(tasks))
+            logger.info(f"Estimated existing references: ~{estimated_existing} (sampled {len(sample)})")
+            logger.info(f"Estimated remaining: ~{len(tasks) - estimated_existing}")
+        else:
+            existing_count = sum(1 for _, gcs_path, _ in tasks if gcs.exists(gcs_path))
+            logger.info(f"Existing references: {existing_count}, remaining: {len(tasks) - existing_count}")
 
-    if remaining == 0:
-        logger.info("All references already exist. Nothing to do.")
-        return
+    else:
+        refs_dir = Path(args.refs_dir)
+        logger.info(f"Output: {refs_dir}")
+
+        if args.dry_run:
+            existing = sum(1 for ts in timestamps if ref_output_path(refs_dir, ts).exists())
+            logger.info(f"Existing references: {existing}")
+            logger.info(f"Remaining to scan: {len(timestamps) - existing}")
+            return
+
+        refs_dir.mkdir(parents=True, exist_ok=True)
+
+        tasks = []
+        for ts in timestamps:
+            s3_url = build_s3_url(ts)
+            output = ref_output_path(refs_dir, ts)
+            tasks.append((s3_url, output, ts))
+
+        existing_count = sum(1 for _, output, _ in tasks if output.exists())
+        remaining = len(tasks) - existing_count
+        logger.info(f"Existing references: {existing_count}, remaining: {remaining}")
+
+        if remaining == 0:
+            logger.info("All references already exist. Nothing to do.")
+            return
 
     # Process with thread pool and progress bar
     try:
@@ -226,8 +343,12 @@ def main():
 
     with ThreadPoolExecutor(max_workers=args.workers) as executor:
         futures = {}
-        for s3_url, output, ts in tasks:
-            future = executor.submit(scan_single_file, s3_url, output)
+        for task_args in tasks:
+            s3_url, output_target, ts = task_args
+            if use_gcs:
+                future = executor.submit(scan_single_file_gcs, s3_url, output_target, gcs)
+            else:
+                future = executor.submit(scan_single_file_local, s3_url, output_target)
             futures[future] = ts
 
         for future in as_completed(futures):

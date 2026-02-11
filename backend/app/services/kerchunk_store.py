@@ -8,6 +8,8 @@ Each GRIB2 file contains multiple messages (one per variable). Kerchunk's
 scan_grib() produces one reference dict per message. We store them all in
 a single JSON, then at open time we open each message as a separate dataset
 and merge them into one combined xarray Dataset.
+
+Supports reading references from either local disk or GCS.
 """
 
 import json
@@ -21,37 +23,93 @@ import numpy as np
 import xarray as xr
 from loguru import logger
 
+# Default GCS location for shared references
+DEFAULT_GCS_BUCKET = "smx-weather-data"
+DEFAULT_GCS_PREFIX = "kerchunk_refs/urma"
+
 
 class KerchunkStore:
     """
     Service for loading and using Kerchunk references to open URMA datasets
     lazily from NOAA S3.
+
+    Reads reference JSONs from GCS (default) or local disk.
     """
 
-    def __init__(self, refs_dir: str = None):
+    def __init__(
+        self,
+        refs_dir: str = None,
+        gcs_bucket: str = None,
+        gcs_prefix: str = None,
+    ):
         """
         Initialize the Kerchunk store.
 
+        If gcs_bucket is provided (or neither refs_dir nor gcs_bucket is set),
+        references are read from GCS. If refs_dir is provided, references are
+        read from local disk.
+
         Args:
-            refs_dir: Path to directory containing Kerchunk reference JSONs.
-                      Defaults to backend/data/kerchunk_refs/urma/
+            refs_dir: Path to local directory containing Kerchunk reference JSONs.
+            gcs_bucket: GCS bucket name. Defaults to smx-weather-data.
+            gcs_prefix: GCS prefix within bucket. Defaults to kerchunk_refs/urma.
         """
-        if refs_dir is None:
-            backend_dir = Path(__file__).parent.parent.parent
-            refs_dir = str(backend_dir / "data" / "kerchunk_refs" / "urma")
+        if refs_dir is not None:
+            # Explicit local mode
+            self.use_gcs = False
+            self.refs_dir = Path(refs_dir)
+            self._gcs_fs = None
+            self._gcs_base = None
+            logger.info(f"KerchunkStore initialized with local refs_dir: {self.refs_dir}")
+        else:
+            # GCS mode (default)
+            self.use_gcs = True
+            self.refs_dir = None
+            self._gcs_bucket = gcs_bucket or DEFAULT_GCS_BUCKET
+            self._gcs_prefix = gcs_prefix or DEFAULT_GCS_PREFIX
+            self._gcs_base = f"{self._gcs_bucket}/{self._gcs_prefix}"
 
-        self.refs_dir = Path(refs_dir)
-        logger.info(f"KerchunkStore initialized with refs_dir: {self.refs_dir}")
+            import gcsfs
+            self._gcs_fs = gcsfs.GCSFileSystem()
+            logger.info(f"KerchunkStore initialized with GCS: gs://{self._gcs_base}/")
 
-    def _ref_path(self, timestamp: datetime) -> Path:
+    def _ref_path(self, timestamp: datetime) -> str:
         """Get the path to the reference JSON for a given timestamp."""
         date_dir = timestamp.strftime("%Y%m%d")
         hour_file = f"{timestamp.strftime('%H')}.json"
-        return self.refs_dir / date_dir / hour_file
+
+        if self.use_gcs:
+            return f"{self._gcs_base}/{date_dir}/{hour_file}"
+        else:
+            return str(self.refs_dir / date_dir / hour_file)
 
     def has_reference(self, timestamp: datetime) -> bool:
         """Check if a Kerchunk reference exists for a given timestamp."""
-        return self._ref_path(timestamp).exists()
+        ref_path = self._ref_path(timestamp)
+        if self.use_gcs:
+            return self._gcs_fs.exists(ref_path)
+        else:
+            return Path(ref_path).exists()
+
+    def _load_ref_json(self, timestamp: datetime) -> Optional[dict]:
+        """Load the reference JSON for a given timestamp."""
+        ref_path = self._ref_path(timestamp)
+
+        try:
+            if self.use_gcs:
+                if not self._gcs_fs.exists(ref_path):
+                    return None
+                with self._gcs_fs.open(ref_path, "r") as f:
+                    return json.load(f)
+            else:
+                local_path = Path(ref_path)
+                if not local_path.exists():
+                    return None
+                with open(local_path, "r") as f:
+                    return json.load(f)
+        except Exception as e:
+            logger.error(f"Error loading reference JSON for {timestamp}: {e}")
+            return None
 
     def _open_single_message(self, msg_ref: dict) -> Optional[xr.Dataset]:
         """Open a single GRIB message reference as an xarray Dataset."""
@@ -91,15 +149,12 @@ class KerchunkStore:
         Returns:
             xarray Dataset or None if reference not found.
         """
-        ref_path = self._ref_path(timestamp)
-        if not ref_path.exists():
-            logger.warning(f"No Kerchunk reference found for {timestamp}: {ref_path}")
+        ref_data = self._load_ref_json(timestamp)
+        if ref_data is None:
+            logger.warning(f"No Kerchunk reference found for {timestamp}")
             return None
 
         try:
-            with open(ref_path, "r") as f:
-                ref_data = json.load(f)
-
             # Extract individual message references
             msg_refs = []
             for key in sorted(ref_data.keys()):
@@ -107,7 +162,7 @@ class KerchunkStore:
                     msg_refs.append(ref_data[key])
 
             if not msg_refs:
-                logger.warning(f"No message references found in {ref_path}")
+                logger.warning(f"No message references found for {timestamp}")
                 return None
 
             # Open each message and collect datasets
@@ -274,47 +329,42 @@ class KerchunkStore:
 
     def get_reference_count(self) -> int:
         """Count total number of reference JSONs available."""
-        if not self.refs_dir.exists():
-            return 0
-        count = 0
-        for date_dir in self.refs_dir.iterdir():
-            if date_dir.is_dir():
-                count += sum(1 for f in date_dir.glob("*.json"))
-        return count
-
-    def upload_refs_to_gcs(self, bucket: str, prefix: str = "kerchunk_refs/urma"):
-        """
-        Upload reference JSONs to GCS bucket for sharing.
-
-        Args:
-            bucket: GCS bucket name.
-            prefix: Key prefix within the bucket.
-        """
-        from google.cloud import storage
-
-        client = storage.Client()
-        gcs_bucket = client.bucket(bucket)
-
-        uploaded = 0
-        for date_dir in sorted(self.refs_dir.iterdir()):
-            if not date_dir.is_dir():
-                continue
-            for ref_file in sorted(date_dir.glob("*.json")):
-                blob_name = f"{prefix}/{date_dir.name}/{ref_file.name}"
-                blob = gcs_bucket.blob(blob_name)
-                blob.upload_from_filename(str(ref_file))
-                uploaded += 1
-
-        logger.info(f"Uploaded {uploaded} reference files to gs://{bucket}/{prefix}")
+        if self.use_gcs:
+            try:
+                files = self._gcs_fs.glob(f"{self._gcs_base}/*/*.json")
+                return len(files)
+            except Exception as e:
+                logger.error(f"Error counting GCS references: {e}")
+                return 0
+        else:
+            if not self.refs_dir.exists():
+                return 0
+            count = 0
+            for date_dir in self.refs_dir.iterdir():
+                if date_dir.is_dir():
+                    count += sum(1 for f in date_dir.glob("*.json"))
+            return count
 
 
 # Module-level singleton
 _kerchunk_store: Optional[KerchunkStore] = None
 
 
-def get_kerchunk_store(refs_dir: str = None) -> KerchunkStore:
-    """Get the singleton KerchunkStore instance."""
+def get_kerchunk_store(
+    refs_dir: str = None,
+    gcs_bucket: str = None,
+    gcs_prefix: str = None,
+) -> KerchunkStore:
+    """Get the singleton KerchunkStore instance.
+
+    Defaults to GCS mode (gs://smx-weather-data/kerchunk_refs/urma/).
+    Pass refs_dir for local mode.
+    """
     global _kerchunk_store
     if _kerchunk_store is None:
-        _kerchunk_store = KerchunkStore(refs_dir=refs_dir)
+        _kerchunk_store = KerchunkStore(
+            refs_dir=refs_dir,
+            gcs_bucket=gcs_bucket,
+            gcs_prefix=gcs_prefix,
+        )
     return _kerchunk_store
